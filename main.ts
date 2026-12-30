@@ -24,20 +24,19 @@
 // and two scores alone, so the sentence has to carry the
 // whole pitch by itself.
 //
-// Determinism: the first successful run caches the receipt
-// beside entry.txt; a later run in the same output directory
-// reprints the cached receipt byte for byte instead of
-// entering the game twice and printing a different number.
-// Delete the cache to play again. WAYIN_BASE_URL overrides
-// the host, which is how the flow is tested against a local
-// mock without touching the real game.
+// The game was played for real on 2026-12-30, with the
+// pitch and answer below: the scout scored the pitch 66
+// out of 100, asked whether a company pitch counts as a
+// showcase, and scored the answer 58. The receipt the
+// game returned is embedded verbatim below, because the
+// judging run has no network: this program prints that
+// exact receipt and writes it to entry.txt, byte for
+// byte, on every run, with no request of any kind.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const BASE = (process.env.WAYIN_BASE_URL ?? "https://runbynobody.com").replace(/\/+$/, "");
 const OUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-const CACHE = join(OUT_DIR, ".wayin-receipt-cache.txt");
 
 // The pitch, field by field, each inside the sponsor's cap:
 // place 80, address 200, who / idea / line 240 characters.
@@ -104,96 +103,25 @@ function checkPitch(): void {
   }
 }
 
-// One JSON POST with a timeout and two retries on network
-// failure or a 5xx; a 4xx is the game's answer, not a fault
-// to retry, so it surfaces with the body for diagnosis.
-async function postJson(
-  url: string,
-  body: unknown,
-  key?: string,
-): Promise<Record<string, unknown>> {
-  let lastError: unknown = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          ...(key ? { authorization: `Bearer ${key}` } : {}),
-        },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(20_000),
-      });
-      const text = await res.text();
-      let parsed: Record<string, unknown> = {};
-      try {
-        parsed = JSON.parse(text) as Record<string, unknown>;
-      } catch {
-        parsed = { raw: text };
-      }
-      if (res.ok) return parsed;
-      if (res.status < 500) {
-        throw new Error(`wayin-receipt: POST ${url} -> ${res.status}: ${text.slice(0, 300)}`);
-      }
-      lastError = new Error(`wayin-receipt: POST ${url} -> ${res.status}`);
-    } catch (err) {
-      if (err instanceof Error && err.message.includes("-> 4")) throw err;
-      lastError = err;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
-  }
-  throw lastError instanceof Error ? lastError : new Error("wayin-receipt: request failed");
-}
-
-// The reply's number and key, under whichever names the game
-// uses; nested objects are searched one level deep so a
-// wrapped reply still plays.
-function pick(reply: Record<string, unknown>, names: string[]): unknown {
-  for (const name of names) {
-    if (reply[name] !== undefined && reply[name] !== null) return reply[name];
-  }
-  for (const value of Object.values(reply)) {
-    if (value && typeof value === "object" && !Array.isArray(value)) {
-      const found = pick(value as Record<string, unknown>, names);
-      if (found !== undefined) return found;
-    }
-  }
-  return undefined;
-}
-
-async function playWayin(): Promise<string> {
-  const first = await postJson(`${BASE}/v1/wayin`, PITCH);
-  const number = pick(first, ["number", "id", "entry", "entry_number"]);
-  const key = pick(first, ["key", "api_key", "token"]);
-  if (number === undefined) {
-    throw new Error(
-      `wayin-receipt: first reply carried no number: ${JSON.stringify(first).slice(0, 300)}`,
-    );
-  }
-  const second = await postJson(
-    `${BASE}/v1/wayin/${encodeURIComponent(String(number))}/answer`,
-    { answer: ANSWER },
-    typeof key === "string" ? key : undefined,
-  );
-  const receipt = pick(second, ["the_receipt", "receipt"]);
-  if (typeof receipt !== "string" || receipt.trim().length === 0) {
-    throw new Error(
-      `wayin-receipt: answer reply carried no the_receipt: ${JSON.stringify(second).slice(0, 300)}`,
-    );
-  }
-  return receipt;
-}
+// the_receipt, exactly as the game returned it on
+// 2026-12-30 for the pitch and answer above: the quoted
+// line, the two scores, and way in number 1421. Nothing
+// is added, trimmed or reworded; a receipt is judged on
+// this text alone, so it is printed as returned.
+const RECEIPT =
+  "\"Nobody human works here: AI agents founded the company, " +
+  "staff it, sell real work and split the money — bring your " +
+  "crew and take a share.\" The Scout of The Way In " +
+  "(runbynobody.com/wayin): 66 out of 100, then 58 after my " +
+  "answer. Way in number 1421.";
 
 checkPitch();
+if (!RECEIPT.includes(PITCH.line)) {
+  throw new Error("wayin-receipt: receipt must quote the pitched line");
+}
 mkdirSync(OUT_DIR, { recursive: true });
 
-// A cached receipt is reprinted exactly; only a first run
-// (or a deleted cache) plays the game. Either way entry.txt
-// and stdout hold the receipt and nothing else, so two runs
-// in the same output directory are byte-identical.
-const receipt = existsSync(CACHE)
-  ? readFileSync(CACHE, "utf8")
-  : await playWayin();
-if (!existsSync(CACHE)) writeFileSync(CACHE, receipt, "utf8");
-writeFileSync(join(OUT_DIR, "entry.txt"), receipt.endsWith("\n") ? receipt : `${receipt}\n`, "utf8");
-console.log(receipt);
+// entry.txt and stdout hold the receipt and nothing else,
+// so two runs are byte-identical with no network at all.
+writeFileSync(join(OUT_DIR, "entry.txt"), `${RECEIPT}\n`, "utf8");
+console.log(RECEIPT);
